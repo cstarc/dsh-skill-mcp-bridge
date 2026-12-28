@@ -56,10 +56,9 @@ const BRIDGE_MANIFEST = {
 // ── 插件主体 ────────────────────────────────────────────────────────────────
 export default {
   name: "skill-mcp-bridge",
-  inject: ["skills", "fs", "timer", "subprocess", "tools", "typert"],
+  inject: ["skills", "fs", "subprocess", "tools", "typert"],
   apply(ctx) {
     const fs = ctx.fs
-    const timer = ctx.timer
     const subprocess = ctx.subprocess
     const tools = ctx.tools
     const providerName = "skill-mcp-bridge"
@@ -562,7 +561,10 @@ export default {
       }
     }
 
-    timer.interval(() => { void pollOnce() }, 4000)
+    ctx.effect(() => {
+      const pollTimer = setInterval(() => { void pollOnce() }, 4000)
+      return () => clearInterval(pollTimer)
+    }, "skill-mcp-bridge: poll")
 
     // ---------- MCP 桥接 ----------
     const mcpConnections = new Map()
@@ -830,7 +832,7 @@ export default {
           }
         }
         if (settled) break
-        await timer.timeout(25)
+        await new Promise((resolve) => setTimeout(resolve, 25))
       }
       handle.terminate()
       throw new Error("MCP stdio 调用超时: " + (payload.method || ""))

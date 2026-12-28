@@ -1,6 +1,6 @@
 # dsh-skill-mcp-bridge
 
-> 当前版本：**1.1.0**（变更历史见文末[更新日志](#更新日志)）
+> 当前版本：**1.1.1**（变更历史见文末[更新日志](#更新日志)）
 
 dsh（DeepSeek Harness）项目桥接插件：**自动导入 `.claude/.agents/.trae` 下的 skills**，并**桥接工作区 MCP 服务器**（HTTP/SSE 与 stdio 双传输），全部功能由 GUI 开关控制、状态持久化。
 
@@ -146,7 +146,7 @@ Host（Node.js）                         Client（浏览器）
 │ tools.register (defineTool) │◄─────►│ ctx.remote.$mount        │
 │   · MCP HTTP/SSE (fetch)    │ typert │  ctx.get(                 │
 │   · MCP stdio (子进程)      │ RPC    │    "remote.skillMcpBridge")│
-│ timer 指纹轮询             │       │                          │
+│ 定时指纹轮询（ctx.effect）  │       │                          │
 └─────────────────────────────┘       └──────────────────────────┘
 ```
 
@@ -184,10 +184,17 @@ esbuild src/client.js --bundle --format=cjs --platform=browser \
 
 - dsh web profile（`nodeLinker: hoisted` 布局）
 - dsh ≥ 0.2.0-rc.2：Typert strict codec 必须提供 `create()` 工厂，运行时以 `codec.create().parse(value)` 做边界校验；缺失会在插件激活期抛 `strict codec has no create() factory`
+- dsh ≥ 0.4.0-rc.1：timer 服务更名为 `std:timer`；本插件不注入 timer 服务（轮询由 `ctx.effect` 托管原生定时器），新旧版本均可正常激活
 - Client 平台包注入：`@deepseek-ai/dsh-client-runtime`、`@deepseek-ai/dsh-client-ui-tool`、`@deepseek-ai/dsh-client-ui-settings`
 - Node.js ≥ 18（MCP HTTP 子进程使用全局 `fetch`）
 
 ## 更新日志
+
+### 1.1.1（2026-12-28）
+
+- 修复 dsh 0.4.0-rc.1 下插件激活失败 `pending (waiting for service: timer)`：dsh 已将 timer 服务更名为 `std:timer`；
+  插件不再注入 `timer` 服务，指纹轮询改用 `ctx.effect` 托管的原生 `setInterval`，stdio 读取等待改用 Promise，
+  新旧版本 dsh 均可激活
 
 ### 1.1.0（2026-11-10）
 

@@ -1,6 +1,6 @@
 # dsh-skill-mcp-bridge
 
-> 当前版本：**1.1.1**（变更历史见文末[更新日志](#更新日志)）
+> 当前版本：**1.1.2**（变更历史见文末[更新日志](#更新日志)）
 
 dsh（DeepSeek Harness）项目桥接插件：**自动导入 `.claude/.agents/.trae` 下的 skills**，并**桥接工作区 MCP 服务器**（HTTP/SSE 与 stdio 双传输），全部功能由 GUI 开关控制、状态持久化。
 
@@ -185,10 +185,17 @@ esbuild src/client.js --bundle --format=cjs --platform=browser \
 - dsh web profile（`nodeLinker: hoisted` 布局）
 - dsh ≥ 0.2.0-rc.2：Typert strict codec 必须提供 `create()` 工厂，运行时以 `codec.create().parse(value)` 做边界校验；缺失会在插件激活期抛 `strict codec has no create() factory`
 - dsh ≥ 0.4.0-rc.1：timer 服务更名为 `std:timer`；本插件不注入 timer 服务（轮询由 `ctx.effect` 托管原生定时器），新旧版本均可正常激活
+- dsh ≥ 0.4.0-rc.1：工作区实体不再带 `path`，改从 `workspaceRegistry.environments` 的 `resources` 读取目录（兼容旧 `path`）；项目根按当前会话工作目录（技能提供者 `options.cwd`）选择，切换会话时自动同步 base
 - Client 平台包注入：`@deepseek-ai/dsh-client-runtime`、`@deepseek-ai/dsh-client-ui-tool`、`@deepseek-ai/dsh-client-ui-settings`
 - Node.js ≥ 18（MCP HTTP 子进程使用全局 `fetch`）
 
 ## 更新日志
+
+### 1.1.2（2026-12-28）
+
+- 适配 dsh 0.4.0-rc.1 工作区模型：workspace 实体不再带 `path`，改从 environment 的 `resources` 读取目录（兼容旧 `path`）
+- 项目根按当前会话工作目录选择：技能扫描使用技能提供者的 `options.cwd`，会话切换时自动同步全局 base
+  （状态文件、MCP 配置、诊断与指纹轮询），修复多工作区 profile 下回退到宿主 cwd 导致项目 skills/MCP 扫不到
 
 ### 1.1.1（2026-12-28）
 

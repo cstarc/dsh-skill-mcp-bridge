@@ -70,6 +70,75 @@ export default {
     // 因此先用 ctx.inject 等它可用（最多 8s），再退回沙箱根 / 进程 cwd。
     let base = ""
 
+    function trimDir(p) {
+      return String(p || "").replace(/\/+$/, "")
+    }
+
+    // DSH 0.4 起 workspace 实体不再带 path，目录改由 environment.resources 提供；
+    // 旧版 dsh 的 workspace.path 仍兼容读取。
+    function workspacePaths(registry) {
+      const out = []
+      if (!registry || typeof registry.list !== "function") return out
+      let list = []
+      try { list = registry.list() || [] } catch (e) { return out }
+      for (const w of list) {
+        let p = w && w.path ? String(w.path) : ""
+        if (!p && w && w.defaultEnvironmentId) {
+          try {
+            const envs = registry.environments
+            if (envs && typeof envs.get === "function") {
+              const env = envs.get(w.defaultEnvironmentId)
+              if (env && Array.isArray(env.resources)) {
+                for (const r of env.resources) if (r && r.path) { p = String(r.path); break }
+              }
+            }
+            if (!p && envs && typeof envs.mainDirectory === "function") {
+              p = String(envs.mainDirectory(w.defaultEnvironmentId) || "")
+            }
+          } catch (e) { /* 单个工作区不可读时跳过 */ }
+        }
+        p = trimDir(p)
+        if (p) out.push(p)
+      }
+      return out
+    }
+
+    // 当前活动会话的工作目录：优先发起者上下文，其次按会话创建时间取最新的存活会话。
+    function liveAgentDirs() {
+      const out = []
+      try {
+        const agents = ctx.get("agents")
+        if (!agents) return out
+        const wd = ctx.get("workingDirectory")
+        const ordered = []
+        try {
+          const current = typeof agents.currentInitiator === "function" ? agents.currentInitiator() : undefined
+          if (current) ordered.push(current)
+        } catch (e) { /* 无发起者上下文 */ }
+        if (typeof agents.list === "function") {
+          const rest = []
+          for (const a of agents.list()) if (a && !ordered.includes(a)) rest.push(a)
+          rest.sort((a, b) => {
+            const at = a && a.session && a.session.header ? Number(a.session.header.createdAt) || 0 : 0
+            const bt = b && b.session && b.session.header ? Number(b.session.header.createdAt) || 0 : 0
+            return bt - at
+          })
+          ordered.push.apply(ordered, rest)
+        }
+        const seen = new Set()
+        for (const agent of ordered) {
+          let dir = ""
+          try {
+            if (wd && typeof wd.get === "function") dir = wd.get(agent.session)
+          } catch (e) { /* 忽略 */ }
+          if (!dir && agent && agent.session && agent.session.header) dir = agent.session.header.cwd
+          dir = trimDir(dir)
+          if (dir && !seen.has(dir)) { seen.add(dir); out.push(dir) }
+        }
+      } catch (e) { /* agents/workingDirectory 不可用时退回旧逻辑 */ }
+      return out
+    }
+
     function waitRegistry() {
       const available = ctx.get("workspaceRegistry")
       if (available !== undefined) return Promise.resolve(available)
@@ -91,23 +160,42 @@ export default {
     }
 
     async function resolveBase() {
-      const cwd = String(process.cwd() || "").replace(/\/+$/, "")
+      const cwd = trimDir(process.cwd())
       const registry = await waitRegistry()
-      if (registry !== undefined) {
-        try {
-          const paths = registry.list().map((w) => String(w.path || "").replace(/\/+$/, "")).filter(Boolean)
-          if (paths.length > 0) {
-            // 进程 cwd 落在某个已注册工作区内时维持原行为；否则取注册表中最新的工作区
-            if (cwd) {
-              for (const p of paths) if (cwd === p || cwd.startsWith(p + "/")) return p
-            }
-            return paths[0]
-          }
-        } catch (e) { /* 注册表不可读时退回沙箱根 */ }
+      const paths = workspacePaths(registry)
+      // 优先当前会话工作目录所在的工作区，其次最新存活会话，之后才是进程 cwd / 首个工作区
+      for (const dir of liveAgentDirs()) {
+        for (const p of paths) if (dir === p || dir.startsWith(p + "/")) return p
       }
+      if (cwd) {
+        for (const p of paths) if (cwd === p || cwd.startsWith(p + "/")) return p
+      }
+      if (paths.length > 0) return paths[0]
       const policy = ctx.get("sandboxPolicy")
-      const root = policy && policy.workspaceRoot ? String(policy.workspaceRoot).replace(/\/+$/, "") : ""
+      const root = policy && policy.workspaceRoot ? trimDir(policy.workspaceRoot) : ""
       return root || cwd
+    }
+
+    function rootFor(options) {
+      const cwd = options && options.cwd
+      return typeof cwd === "string" && cwd ? trimDir(cwd) : base
+    }
+
+    // 每个会话的 pre-step 会带自己的 cwd 调用技能提供者；据此把全局 base 切到当前会话的工作区。
+    let baseSwitch = Promise.resolve()
+    function switchBase(root) {
+      const next = trimDir(root)
+      if (!next || next === base) return baseSwitch
+      baseSwitch = baseSwitch.then(async () => {
+        if (next === base) return
+        base = next
+        alignPolicyRoot()
+        lastFingerprint = ""
+        try { await loadState() } catch (e) { /* 保留现有开关 */ }
+      }).catch((e) => {
+        console.error("skill-mcp-bridge: 切换项目根失败: " + String(e))
+      })
+      return baseSwitch
     }
 
     const stateFile = () => (base ? base + "/.claude/skills-state.json" : ".claude/skills-state.json")
@@ -344,7 +432,7 @@ export default {
     async function scanSkillDir(rootDir, rank, source, options, seen, results, key) {
       let target
       try {
-        target = await fs.resolve(rootDir, { cwd: base, signal: options && options.signal })
+        target = await fs.resolve(rootDir, { cwd: rootFor(options), signal: options && options.signal })
       } catch (e) { return [] }
       let info
       try {
@@ -387,7 +475,7 @@ export default {
     async function scanMdDir(dirPath, rank, source, options, seen, results, key, namePrefix, kind) {
       let target
       try {
-        target = await fs.resolve(dirPath, { cwd: base, signal: options && options.signal })
+        target = await fs.resolve(dirPath, { cwd: rootFor(options), signal: options && options.signal })
       } catch (e) { return [] }
       let info
       try {
@@ -426,18 +514,19 @@ export default {
 
     async function discover(options) {
       await ready
+      const projectRoot = rootFor(options)
       const results = { claude: [], agents: [], trae: [] }
       const candidates = []
       const seen = new Set()
       for (const root of ROOTS) {
         if (!state[root.key]) continue
-        const found = await scanSkillDir(joinP(root.dir), root.rank, root.source, options, seen, results, root.key)
+        const found = await scanSkillDir(projectRoot + "/" + root.dir, root.rank, root.source, options, seen, results, root.key)
         for (const c of found) candidates.push(c)
       }
       if (state.claude) {
-        const agents = await scanMdDir(joinP(".claude/agents"), 251, "custom", options, seen, results, "claude", "", "agent")
+        const agents = await scanMdDir(projectRoot + "/.claude/agents", 251, "custom", options, seen, results, "claude", "", "agent")
         for (const c of agents) candidates.push(c)
-        const commands = await scanMdDir(joinP(".claude/commands"), 252, "custom", options, seen, results, "claude", "", "command")
+        const commands = await scanMdDir(projectRoot + "/.claude/commands", 252, "custom", options, seen, results, "claude", "", "command")
         for (const c of commands) candidates.push(c)
       }
       return { candidates, results }
@@ -447,6 +536,13 @@ export default {
       name: providerName,
       async list(options) {
         try {
+          await ready
+          const projectRoot = rootFor(options)
+          if (projectRoot && projectRoot !== base) {
+            await switchBase(projectRoot)
+            void diag("skill-mcp-bridge project root switched, base=" + base)
+            void reconcileMcp().catch((e) => { void diag("rebase reconcileMcp ERROR: " + String(e && e.message ? e.message : e)) })
+          }
           const { candidates, results } = await discover(options)
           imported = results
           return { candidates, complete: true }
